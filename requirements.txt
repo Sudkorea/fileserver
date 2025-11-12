@@ -8,3 +8,8 @@ python-multipart==0.0.6      # 파일 업로드 처리
 pydantic==2.5.0              # 데이터 검증
 pydantic-settings==2.1.0     # 환경 변수 관리
 python-dotenv==1.0.0         # .env 파일 로드
+
+
+# Firebase Admin SDK
+firebase-admin==6.2.0
+python-jose[cryptography]==3.3.0  # JWT 처리

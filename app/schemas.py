@@ -22,7 +22,15 @@ class FileResponse(FileBase):
     mime_type: Optional[str]
     file_hash: Optional[str]  # 추가
     upload_time: datetime
-    
+    user_id: int
+    model_config = ConfigDict(from_attributes=True)
+
+class UserResponse(BaseModel):
+    id: int
+    email: str
+    display_name: Optional[str]
+    photo_url: Optional[str]
+    created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
 # 파일 목록 응답

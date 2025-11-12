@@ -27,3 +27,9 @@ data/
 
 # macOS
 .DS_Store
+
+# Firebase
+secrets/
+*.json
+
+frontend/.env.local

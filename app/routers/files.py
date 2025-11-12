@@ -8,7 +8,8 @@ import hashlib
 from app.database import get_db
 from app.schemas import FileCreate, FileResponse, FileListResponse
 from app import crud
-
+from app.auth import get_current_user
+from app.models import User
 
 
 router = APIRouter(
@@ -17,8 +18,8 @@ router = APIRouter(
 )
 
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./app/uploads")
-MAX_FILE_SIZE = int(os.getenv("MAX_FILE_SIZE", 10485760)) # 10MB
-ALLOWED_EXTENSIONS = os.getenv("ALLOWED_EXTENSIONS", ".jpg,.jpeg,.png,.pdf,.txt,.docx").split(",")
+MAX_FILE_SIZE = int(os.getenv("MAX_FILE_SIZE", 32212254720)) # 30GB
+ALLOWED_EXTENSIONS = os.getenv("ALLOWED_EXTENSIONS", ".jpg,.jpeg,.png,.pdf,.txt,.docx,.csv,.parquet").split(",")
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -26,6 +27,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 async def upload_file(
     file: UploadFile = File(...),
     description: str = None,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -73,7 +75,7 @@ async def upload_file(
             file_hash=file_hash,
             description=description
         )
-        db_file = await crud.create_file(db, file_data)
+        db_file = await crud.create_file(db, file_data, user_id=current_user.id)
         return db_file
 
     stored_filename = f"{uuid.uuid4()}{file_extension}"
@@ -99,7 +101,7 @@ async def upload_file(
             file_hash=file_hash,
             description=description
         )
-        db_file = await crud.create_file(db, file_create)
+        db_file = await crud.create_file(db, file_create, user_id=current_user.id)
         return db_file
     except Exception as e:
         if os.path.exists(file_path):
@@ -112,6 +114,7 @@ async def upload_file(
 @router.get("/{file_id}/download")
 async def download_file(
     file_id: int,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -119,7 +122,7 @@ async def download_file(
 
     - file_id : 다운로드할 파일의 ID
     """
-    db_file = await crud.get_file(db, file_id)
+    db_file = await crud.get_file(db, file_id, user_id=current_user.id)
     if not db_file:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -144,7 +147,8 @@ async def download_file(
 async def list_files(
     skip: int = 0,
     limit: int = 10,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     파일 목록 조회
@@ -163,8 +167,8 @@ async def list_files(
             detail="Limit must be between 1 and 100."
         )
 
-    files = await crud.get_files(db, skip, limit)
-    total = await crud.get_file_count(db)
+    files = await crud.get_files(db, skip, limit, user_id=current_user.id)
+    total = await crud.get_file_count(db, user_id=current_user.id)
 
     return FileListResponse(
         total=total,
@@ -174,6 +178,7 @@ async def list_files(
 @router.get("/{file_id}/info", response_model=FileResponse)
 async def get_file_info(
     file_id: int,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -181,7 +186,7 @@ async def get_file_info(
 
     - file_id : 조회할 파일의 ID
     """
-    db_file = await crud.get_file(db, file_id)
+    db_file = await crud.get_file(db, file_id, user_id=current_user.id)
     if not db_file:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -192,6 +197,7 @@ async def get_file_info(
 @router.delete("/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_file(
     file_id: int,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -199,7 +205,7 @@ async def delete_file(
 
     - file_id : 삭제할 파일의 ID
     """
-    db_file = await crud.get_file(db, file_id)
+    db_file = await crud.get_file(db, file_id, user_id=current_user.id)
     if not db_file:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -212,7 +218,7 @@ async def delete_file(
     except Exception as e:
         print(f"Failed to delete file: {e}")
 
-    await crud.delete_file(db, file_id)
+    await crud.delete_file(db, file_id, user_id=current_user.id)
 
     return None
 
