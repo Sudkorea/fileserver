@@ -16,13 +16,12 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
     print("Database tables created")
     yield
-    await engine.close()
     print("Database connection closed")
 
 app = FastAPI(
     title="File Server API",
-    description="API for file upload and download server with Firebase",
-    version="2.0.0",
+    description="API for file upload and download server with Firebase, chunked upload and download",
+    version="2.2.0",
     lifespan=lifespan
 )
 

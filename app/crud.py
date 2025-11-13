@@ -11,6 +11,7 @@ async def create_file(db: AsyncSession, file: FileCreate, user_id: int) -> File:
         stored_filename=file.stored_filename,
         file_size=file.file_size,
         mime_type=file.mime_type,
+        file_hash=file.file_hash,
         description=file.description,
         user_id=user_id
     )
@@ -42,7 +43,7 @@ async def get_file_by_hash(db: AsyncSession, file_hash: str) -> Optional[File]:
     result = await db.execute(
         select(File).where(File.file_hash == file_hash)
     )
-    return result.scalar_one_or_none()
+    return result.scalars().all()
 
 # 파일 개수 조회하기
 async def get_file_count(db: AsyncSession, user_id: Optional[int] = None) -> int:
@@ -55,19 +56,25 @@ async def get_file_count(db: AsyncSession, user_id: Optional[int] = None) -> int
 # 파일 삭제하기
 async def delete_file(db: AsyncSession, file_id: int, user_id: Optional[int] = None) -> bool:
     db_file = await get_file(db, file_id, user_id=user_id)
+
     if not db_file:
         return False
+
     await db.delete(db_file)
     await db.commit()
     return True
 
 # 파일 업데이트하기
-async def update_file(db: AsyncSession, file_id: int, file: FileCreate) -> Optional[File]:
-    db_file = await get_file(db, file_id)
+async def update_file(db: AsyncSession, file_id: int, file: FileCreate, user_id: Optional[int] = None) -> Optional[File]:
+    db_file = await get_file(db, file_id, user_id=user_id)
     if not db_file:
         return None
     db_file.filename = file.filename
+    db_file.stored_filename = file.stored_filename
+    db_file.file_size = file.file_size
+    db_file.mime_type = file.mime_type
     db_file.description = file.description
+    db_file.file_hash = file.file_hash
     db.add(db_file)
     await db.commit()
     await db.refresh(db_file)

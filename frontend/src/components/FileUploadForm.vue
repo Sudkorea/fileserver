@@ -10,6 +10,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  progress: {
+    type: Number,
+    default: 0,
+  },
 });
 
 const fileInput = ref(null);
@@ -69,6 +73,22 @@ async function handleSubmit(event) {
       <button type="submit" :disabled="props.isUploading">
         {{ props.isUploading ? '업로드 중...' : '업로드' }}
       </button>
+    </div>
+
+    <div v-if="props.isUploading" class="progress">
+      <div class="bar">
+        <div
+          class="fill"
+          :style="{ width: `${Math.max(0, Math.min(props.progress ?? 0, 100))}%` }"
+        ></div>
+      </div>
+      <span class="percent">
+        {{
+          props.progress === null || Number.isNaN(props.progress)
+            ? '전송 중...'
+            : `${Math.round(props.progress)}%`
+        }}
+      </span>
     </div>
 
     <p v-if="errorMessage" class="error">
@@ -134,6 +154,33 @@ button {
 button:disabled {
   cursor: not-allowed;
   filter: grayscale(0.4);
+}
+
+.progress {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.bar {
+  position: relative;
+  width: 100%;
+  height: 0.75rem;
+  border-radius: 999px;
+  background-color: #e2e8f0;
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(135deg, #60a5fa, #2563eb);
+  transition: width 0.2s ease-out;
+}
+
+.percent {
+  font-size: 0.85rem;
+  color: #475569;
+  font-weight: 600;
 }
 
 .error {

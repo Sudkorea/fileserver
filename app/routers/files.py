@@ -4,7 +4,11 @@ from pathlib import Path
 import aiofiles
 import uuid
 import os
+import shutil
+import errno
 import hashlib
+import asyncio
+
 from app.database import get_db
 from app.schemas import FileCreate, FileResponse, FileListResponse
 from app import crud
@@ -12,16 +16,48 @@ from app.auth import get_current_user
 from app.models import User
 
 
+########################################################
+# 락 관리 (업로드, 삭제)
+upload_locks: dict[str, asyncio.Lock] = {}
+upload_locks_lock = asyncio.Lock()
+
+async def acquire_upload_lock(file_hash: str) -> asyncio.Lock:
+    async with upload_locks_lock:
+        lock = upload_locks.get(file_hash)
+        if lock is None:
+            lock = asyncio.Lock()
+            upload_locks[file_hash] = lock
+    await lock.acquire()
+    return lock
+
+########################################################
+
+delete_locks: dict[str, asyncio.Lock] = {}
+delete_locks_lock = asyncio.Lock()
+
+async def acquire_delete_lock(stored_filename: str) -> asyncio.Lock:
+    async with delete_locks_lock:
+        lock = delete_locks.get(stored_filename)
+        if lock is None:
+            lock = asyncio.Lock()
+            delete_locks[stored_filename] = lock
+    await lock.acquire()
+    return lock
+
+########################################################
+
 router = APIRouter(
     prefix="/files",
     tags=["files"]
 )
 
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./app/uploads")
+TEMP_UPLOAD_DIR = os.getenv("UPLOAD_TEMP_DIR", "./app/uploads_tmp")
 MAX_FILE_SIZE = int(os.getenv("MAX_FILE_SIZE", 32212254720)) # 30GB
 ALLOWED_EXTENSIONS = os.getenv("ALLOWED_EXTENSIONS", ".jpg,.jpeg,.png,.pdf,.txt,.docx,.csv,.parquet").split(",")
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 
 @router.post("/upload", response_model=FileResponse, status_code=status.HTTP_201_CREATED)
 async def upload_file(
@@ -37,23 +73,7 @@ async def upload_file(
     - description : 파일 설명(선택사항)
     """
 
-    file_size = 0
-    chunk_size = 1024 * 1024 # 1MB
-
-    contents = await file.read()
-    file_size = len(contents)
-    await file.seek(0)
-
-    if file_size > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File size is too large. Maximum size is {MAX_FILE_SIZE} bytes."
-        )
-    elif file_size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File is empty."
-        )
+    chunk_size = 8 * 1024 * 1024  # 8MB 청크
 
     # 파일명 생성(UUID + 확장자)
     file_extension = Path(file.filename).suffix.lower()
@@ -63,54 +83,114 @@ async def upload_file(
             detail=f"Unsupported file extension. Allowed extensions are: {', '.join(ALLOWED_EXTENSIONS)}"
         )
 
-    file_hash = await calculate_file_hash(contents)
-    existing_file = await crud.get_file_by_hash(db, file_hash)
-    if existing_file:
-        # 중복 파일 발견: 새 레코드 생성하지만 파일은 재사용
-        file_data = FileCreate(
-            filename=file.filename,
-            stored_filename=existing_file.stored_filename,  # 기존 파일 재사용!
-            file_size=file_size,
-            mime_type=file.content_type,
-            file_hash=file_hash,
-            description=description
-        )
-        db_file = await crud.create_file(db, file_data, user_id=current_user.id)
-        return db_file
+    temp_filename = f"{uuid.uuid4().hex}.tmp"
+    temp_path = os.path.join(TEMP_UPLOAD_DIR, temp_filename)
+    hasher = hashlib.sha256()
+    bytes_written = 0
 
-    stored_filename = f"{uuid.uuid4()}{file_extension}"
-    file_path = os.path.join(UPLOAD_DIR, stored_filename)
-
-    # 파일 저장(비동기 방식)
     try:
-        async with aiofiles.open(file_path, "wb") as f:
-            await f.write(contents)
+        async with aiofiles.open(temp_path, "wb") as temp_file:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                bytes_written += len(chunk)
+                if bytes_written > MAX_FILE_SIZE:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"File size is too large. Maximum size is {MAX_FILE_SIZE} bytes."
+                    )
+                hasher.update(chunk)
+                await temp_file.write(chunk)
+    except HTTPException:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
     except Exception as e:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to save file: {e}"
+            detail=f"Failed to buffer upload: {e}"
+        )
+    finally:
+        await file.close()
+
+    if bytes_written == 0:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File is empty."
         )
 
-    # 파일 생성(데이터베이스 저장)
+    file_size = bytes_written
+    file_hash = hasher.hexdigest()
+    lock = await acquire_upload_lock(file_hash)
+
+    db_file = None
     try:
-        file_create = FileCreate(
-            filename=file.filename,
-            stored_filename=stored_filename,
-            file_size=file_size,
-            mime_type=file.content_type,
-            file_hash=file_hash,
-            description=description
-        )
-        db_file = await crud.create_file(db, file_create, user_id=current_user.id)
-        return db_file
-    except Exception as e:
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create file: {e}"
-        )
-    
+        existing_files = await crud.get_file_by_hash(db, file_hash)
+        if existing_files:
+            existing_file = existing_files[0]
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            file_data = FileCreate(
+                filename=file.filename,
+                stored_filename=existing_file.stored_filename,
+                file_size=file_size,
+                mime_type=file.content_type,
+                file_hash=file_hash,
+                description=description
+            )
+            db_file = await crud.create_file(db, file_data, user_id=current_user.id)
+        else:
+            stored_filename = f"{uuid.uuid4()}{file_extension}"
+            file_path = os.path.join(UPLOAD_DIR, stored_filename)
+
+            try:
+                os.replace(temp_path, file_path)
+            except OSError as move_error:
+                if move_error.errno == errno.EXDEV:
+                    try:
+                        shutil.move(temp_path, file_path)
+                    except Exception as copy_error:
+                        raise HTTPException(
+                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to move uploaded file across devices: {copy_error}"
+                        )
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail=f"Failed to move uploaded file: {move_error}"
+                    )
+
+            try:
+                file_create = FileCreate(
+                    filename=file.filename,
+                    stored_filename=stored_filename,
+                    file_size=file_size,
+                    mime_type=file.content_type,
+                    file_hash=file_hash,
+                    description=description
+                )
+                db_file = await crud.create_file(db, file_create, user_id=current_user.id)
+            except Exception as e:
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to create file: {e}"
+                )
+    finally:
+        lock.release()
+        async with upload_locks_lock:
+            if not lock.locked():
+                upload_locks.pop(file_hash, None)
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+    return db_file
 @router.get("/{file_id}/download")
 async def download_file(
     file_id: int,
@@ -211,16 +291,21 @@ async def delete_file(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"File with id {file_id} not found."
         )
-    file_path = os.path.join(UPLOAD_DIR, db_file.stored_filename)
+
+    lock = await acquire_delete_lock(db_file.stored_filename)
     try:
-        if os.path.exists(file_path):
+        same_hash_files = await crud.get_file_by_hash(db, db_file.file_hash)
+        should_delete_physical = len(same_hash_files) == 1
+
+        file_path = os.path.join(UPLOAD_DIR, db_file.stored_filename)
+        if should_delete_physical and os.path.exists(file_path):
             os.remove(file_path)
-    except Exception as e:
-        print(f"Failed to delete file: {e}")
-
-    await crud.delete_file(db, file_id, user_id=current_user.id)
-
-    return None
+        await crud.delete_file(db, file_id, user_id=current_user.id)
+    finally:
+        lock.release()
+        async with delete_locks_lock:
+            if not lock.locked():
+                delete_locks.pop(db_file.stored_filename, None)
 
 async def calculate_file_hash(contents: bytes) -> str:
     """

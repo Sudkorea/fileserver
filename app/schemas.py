@@ -12,7 +12,7 @@ class FileCreate(FileBase):
     stored_filename: str
     file_size: int = Field(..., gt=0, description="파일 크기 (바이트)")
     mime_type: Optional[str] = None
-    file_hash: Optional[str] = Field(None, max_length=64, description="SHA256 해시")  # 추가
+    file_hash: str = Field(..., description="SHA256 해시")
 
 # 파일 응답 (조회)
 class FileResponse(FileBase):
@@ -20,7 +20,7 @@ class FileResponse(FileBase):
     stored_filename: str
     file_size: int
     mime_type: Optional[str]
-    file_hash: Optional[str]  # 추가
+    file_hash: str
     upload_time: datetime
     user_id: int
     model_config = ConfigDict(from_attributes=True)

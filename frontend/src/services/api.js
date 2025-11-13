@@ -29,7 +29,10 @@ export async function fetchFiles({ skip = 0, limit = 10 } = {}) {
   return response.data;
 }
 
-export async function uploadFile({ file, description }) {
+export async function uploadFile(
+  { file, description },
+  { onUploadProgress } = {},
+) {
   const formData = new FormData();
   formData.append('file', file);
   if (description) {
@@ -38,6 +41,17 @@ export async function uploadFile({ file, description }) {
 
   const response = await apiClient.post('/files/upload', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: (event) => {
+      if (typeof onUploadProgress === 'function') {
+        const total = event.total ?? event.target?.getResponseHeader?.('content-length');
+        if (total) {
+          const percent = Math.round((event.loaded / total) * 100);
+          onUploadProgress(Math.min(100, percent), event);
+        } else {
+          onUploadProgress(null, event);
+        }
+      }
+    },
   });
   return response.data;
 }

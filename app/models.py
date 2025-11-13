@@ -28,10 +28,10 @@ class File(Base):
 
     # 파일 정보
     filename = Column(String(255), nullable=False, comment="원본 파일명")
-    stored_filename = Column(String(255), unique=True, nullable=False, comment="저장된 파일명 (UUID)")
+    stored_filename = Column(String(255), index=True, nullable=False, comment="저장된 파일명 (UUID)")
     file_size = Column(BigInteger, nullable=False, comment="파일 크기 (바이트)")
     mime_type = Column(String(100), nullable=True, comment="MIME 타입")
-    file_hash = Column(String(64), nullable=True, index=True, comment="SHA256 해시")
+    file_hash = Column(String(64), nullable=True, comment="SHA256 해시")
     description = Column(String(500), nullable=True, comment="파일 설명")
 
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, comment="사용자 ID")

@@ -31,6 +31,7 @@ const state = reactive({
 
 const isLoading = ref(false);
 const isUploading = ref(false);
+const uploadProgress = ref(0);
 const globalError = ref('');
 const user = ref(null);
 const authToken = ref(null);
@@ -41,6 +42,7 @@ const isAuthenticated = computed(
 );
 
 let unsubscribeAuth = null;
+let progressResetTimer = null;
 
 function resetFiles() {
   state.files = [];
@@ -129,13 +131,28 @@ async function loadFiles({ append = false } = {}) {
 }
 
 async function handleUpload(payload) {
+  if (progressResetTimer) {
+    clearTimeout(progressResetTimer);
+    progressResetTimer = null;
+  }
+  uploadProgress.value = 0;
   isUploading.value = true;
   globalError.value = '';
   try {
-    await withAuthRetry(() => uploadFile(payload));
+    await withAuthRetry(() =>
+      uploadFile(payload, {
+        onUploadProgress: (percent) => {
+          if (typeof percent === 'number' && !Number.isNaN(percent)) {
+            uploadProgress.value = percent;
+          }
+        },
+      }),
+    );
+    uploadProgress.value = 100;
     state.skip = 0;
     await loadFiles();
   } catch (error) {
+    uploadProgress.value = 0;
     throw new Error(
       error?.response?.data?.detail ??
         error?.message ??
@@ -143,6 +160,10 @@ async function handleUpload(payload) {
     );
   } finally {
     isUploading.value = false;
+    progressResetTimer = setTimeout(() => {
+      uploadProgress.value = 0;
+      progressResetTimer = null;
+    }, 700);
   }
 }
 
@@ -186,6 +207,7 @@ async function handleSignOut() {
     authToken.value = null;
     setAuthToken(null);
     resetFiles();
+    uploadProgress.value = 0;
   } catch (error) {
     console.error('[auth] 로그아웃 실패:', error);
     globalError.value =
@@ -211,6 +233,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (unsubscribeAuth) {
     unsubscribeAuth();
+  }
+  if (progressResetTimer) {
+    clearTimeout(progressResetTimer);
   }
 });
 </script>
@@ -251,6 +276,7 @@ onBeforeUnmount(() => {
         v-if="isAuthenticated"
         :on-upload="handleUpload"
         :is-uploading="isUploading"
+        :progress="uploadProgress"
       />
 
       <p v-if="globalError" class="global-error">
